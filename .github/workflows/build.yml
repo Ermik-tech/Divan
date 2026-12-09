@@ -1,27 +1,78 @@
-name: Сборка APK
+name: Сборка Cushy TV
+
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
+
+# Нужно, чтобы сборка могла публиковать релизы (для автообновления)
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Распаковать проект
-        run: unzip -o Divan.zip
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
+
+      # Проект лежит в репозитории архивом Divan.zip (или уже распакованным)
+      - name: Подготовить проект
+        run: |
+          if [ -f Divan.zip ]; then
+            rm -rf build-src && mkdir build-src
+            unzip -q Divan.zip -d build-src
+            GW=$(find build-src -maxdepth 3 -name gradlew | head -1)
+          else
+            GW=$(find . -maxdepth 2 -name gradlew | head -1)
+          fi
+          if [ -z "$GW" ]; then echo "Не найден gradlew"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$GW")" >> "$GITHUB_ENV"
+
+      # Постоянный ключ подписи из секрета KEYSTORE_BASE64
+      - name: Ключ подписи
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/cushy.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/cushy.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Секрет KEYSTORE_BASE64 не задан — APK подписан временным ключом, релиз не публикуется"
+          fi
+
       - name: Собрать APK
-        working-directory: Divan
+        working-directory: ${{ env.PROJECT_DIR }}
         env:
           TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          CONFIG_URL: ${{ vars.CONFIG_URL }}
+          UPDATE_REPO: ${{ vars.UPDATE_REPO }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/release/*.apk "$GITHUB_WORKSPACE/out/CushyTV-1.0.${{ github.run_number }}.apk"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: Divan-apk
-          path: Divan/app/build/outputs/apk/release/*.apk
+          name: CushyTV-apk
+          path: out/*.apk
+
+      # Релиз = то, что увидит автообновление в приложении
+      - name: Опубликовать релиз
+        if: env.KEYSTORE_FILE != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Cushy TV 1.0.${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: out/*.apk
